@@ -5,10 +5,9 @@ import { useSociety } from '../estado/useSociety'
 import { calcularElegibilidade, passouDoCorte } from '../regras/elegibilidade'
 import type { ItemChegada } from '../regras/elegibilidade'
 import { MAX_JOGADORES } from '../tipos'
-import type { Jogador, TipoJogador } from '../tipos'
+import type { Jogador, MotivoSaida, TipoJogador } from '../tipos'
 import { horaBrasilia, horaCurtaBrasilia } from '../util/tempo'
 
-// ---------- utilitários ----------
 function useAgora() {
   const [agora, setAgora] = useState(() => new Date())
   useEffect(() => {
@@ -20,12 +19,17 @@ function useAgora() {
 
 const horaCurta = horaCurtaBrasilia
 
+const rotuloMotivo: Record<MotivoSaida, string> = {
+  contusao: '🤕 Contusão',
+  desistencia: '🚪 Desistência',
+  outro: '📌 Outro motivo',
+}
+
 async function copiarTexto(texto: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(texto)
     return true
   } catch {
-    // alternativa para http (celular acessando pelo IP do PC)
     const campo = document.createElement('textarea')
     campo.value = texto
     campo.style.position = 'fixed'
@@ -38,7 +42,6 @@ async function copiarTexto(texto: string): Promise<boolean> {
   }
 }
 
-// ---------- componentes pequenos ----------
 function Selo({ tipo }: { tipo: TipoJogador }) {
   return tipo === 'empresa' ? (
     <span className="rounded-full bg-sky-500/20 px-2 py-0.5 text-xs font-bold text-sky-300">
@@ -87,7 +90,7 @@ function Linha({
       {esquerda}
       <div className="min-w-0 flex-1">
         <p className="truncate text-lg font-bold">{jogador.nome}</p>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Selo tipo={jogador.tipo} />
           {detalhe && <span className="text-xs text-slate-400">{detalhe}</span>}
         </div>
@@ -110,14 +113,13 @@ function BotaoPequeno({
     <button
       aria-label={rotulo}
       onClick={aoClicar}
-      className="min-h-12 rounded-xl bg-slate-800 px-4 text-sm font-semibold text-slate-100 active:bg-slate-700"
+      className="min-h-12 rounded-xl bg-slate-800 px-3 text-sm font-semibold text-slate-100 active:bg-slate-700"
     >
       {children}
     </button>
   )
 }
 
-// ---------- texto para o WhatsApp ----------
 function montarTextoWhatsApp(
   data: string,
   titulares: ItemChegada[],
@@ -155,7 +157,6 @@ function montarTextoWhatsApp(
   return linhas.join('\n')
 }
 
-// ---------- tela ----------
 export default function Presenca() {
   const jogadores = useSociety((s) => s.jogadores)
   const noite = useSociety((s) => s.noite)
@@ -167,6 +168,7 @@ export default function Presenca() {
   const marcarChegou = useSociety((s) => s.marcarChegou)
   const desfazerChegada = useSociety((s) => s.desfazerChegada)
   const marcarNaoVai = useSociety((s) => s.marcarNaoVai)
+  const retirarComMotivo = useSociety((s) => s.retirarComMotivo)
   const voltarParaConfirmado = useSociety((s) => s.voltarParaConfirmado)
   const removerDaNoite = useSociety((s) => s.removerDaNoite)
   const novaNoite = useSociety((s) => s.novaNoite)
@@ -176,6 +178,12 @@ export default function Presenca() {
   const [nome, setNome] = useState('')
   const [tipo, setTipo] = useState<TipoJogador>('empresa')
   const [copiado, setCopiado] = useState(false)
+  const [jogadorRetirandoId, setJogadorRetirandoId] = useState<string | null>(
+    null,
+  )
+  const [avisoSubstituicao, setAvisoSubstituicao] = useState<string | null>(
+    null,
+  )
 
   const visitantesLiberados = passouDoCorte(
     noite.horaCorte,
@@ -191,6 +199,11 @@ export default function Presenca() {
   const porId = useMemo(
     () => new Map<string, Jogador>(jogadores.map((j) => [j.id, j] as const)),
     [jogadores],
+  )
+
+  const presencaPorJogador = useMemo(
+    () => new Map(presencas.map((p) => [p.jogadorId, p])),
+    [presencas],
   )
 
   const confirmados = useMemo(
@@ -222,6 +235,20 @@ export default function Presenca() {
 
   const totalTitulares = resultado.titulares.length
   const percentual = Math.min(100, (totalTitulares / MAX_JOGADORES) * 100)
+  const jogadorRetirando = jogadorRetirandoId
+    ? porId.get(jogadorRetirandoId) ?? null
+    : null
+
+  function confirmarRetirada(motivo: MotivoSaida) {
+    if (!jogadorRetirando) return
+    const quemSubiu = retirarComMotivo(jogadorRetirando.id, motivo)
+    setAvisoSubstituicao(
+      quemSubiu
+        ? `${jogadorRetirando.nome} retirado (${rotuloMotivo[motivo]}). Subiu: ${quemSubiu}.`
+        : `${jogadorRetirando.nome} retirado (${rotuloMotivo[motivo]}).`,
+    )
+    setJogadorRetirandoId(null)
+  }
 
   function aoAdicionar(e: FormEvent) {
     e.preventDefault()
@@ -245,13 +272,63 @@ export default function Presenca() {
   }
 
   function aoNovaNoite() {
-    if (window.confirm('Começar uma nova noite? A lista de presença atual será apagada.')) {
+    if (
+      window.confirm(
+        'Começar uma nova noite? A lista de presença atual será apagada.',
+      )
+    ) {
       novaNoite()
     }
   }
 
   return (
     <div className="flex flex-col gap-6">
+      {avisoSubstituicao && (
+        <div className="flex items-center justify-between gap-2 rounded-2xl bg-lime-400/20 px-4 py-3 text-sm font-bold text-lime-200">
+          <span>{avisoSubstituicao}</span>
+          <button
+            onClick={() => setAvisoSubstituicao(null)}
+            className="rounded-lg bg-slate-900 px-2 py-1 text-xs text-slate-300"
+          >
+            OK
+          </button>
+        </div>
+      )}
+
+      {jogadorRetirando && (
+        <section className="flex flex-col gap-3 rounded-3xl border-2 border-amber-400 bg-slate-900 p-4">
+          <p className="text-base font-extrabold text-amber-300">
+            Retirar {jogadorRetirando.nome} — qual foi o motivo?
+          </p>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <button
+              onClick={() => confirmarRetirada('contusao')}
+              className="min-h-12 rounded-2xl bg-red-500/20 px-3 text-sm font-bold text-red-200 active:bg-red-500/30"
+            >
+              🤕 Contusão
+            </button>
+            <button
+              onClick={() => confirmarRetirada('desistencia')}
+              className="min-h-12 rounded-2xl bg-amber-500/20 px-3 text-sm font-bold text-amber-200 active:bg-amber-500/30"
+            >
+              🚪 Desistência / Saiu
+            </button>
+            <button
+              onClick={() => confirmarRetirada('outro')}
+              className="min-h-12 rounded-2xl bg-slate-800 px-3 text-sm font-bold text-slate-200 active:bg-slate-700"
+            >
+              📌 Outro
+            </button>
+          </div>
+          <button
+            onClick={() => setJogadorRetirandoId(null)}
+            className="min-h-11 rounded-2xl bg-slate-800 text-sm font-semibold text-slate-400"
+          >
+            Cancelar
+          </button>
+        </section>
+      )}
+
       {/* ===== Painel de vagas ===== */}
       <section className="rounded-3xl bg-slate-900 p-5">
         <p className="text-sm font-semibold uppercase tracking-wide text-slate-400">
@@ -375,7 +452,10 @@ export default function Presenca() {
       </section>
 
       {/* ===== Listas ===== */}
-      <Secao titulo="Confirmados — ainda não chegaram" quantidade={confirmados.length}>
+      <Secao
+        titulo="Confirmados — ainda não chegaram"
+        quantidade={confirmados.length}
+      >
         {confirmados.map((j) => (
           <Linha
             key={j.id}
@@ -408,9 +488,17 @@ export default function Presenca() {
               </span>
             }
             direita={
-              <BotaoPequeno aoClicar={() => desfazerChegada(i.jogador.id)}>
-                Desfazer
-              </BotaoPequeno>
+              <div className="flex items-center gap-2">
+                <BotaoPequeno
+                  rotulo="Retirar jogador e informar motivo"
+                  aoClicar={() => setJogadorRetirandoId(i.jogador.id)}
+                >
+                  Retirar
+                </BotaoPequeno>
+                <BotaoPequeno aoClicar={() => desfazerChegada(i.jogador.id)}>
+                  Desfazer
+                </BotaoPequeno>
+              </div>
             }
           />
         ))}
@@ -426,9 +514,16 @@ export default function Presenca() {
             jogador={i.jogador}
             detalhe={`chegou ${horaCurta(i.presenca.chegouEm)}`}
             direita={
-              <BotaoPequeno aoClicar={() => desfazerChegada(i.jogador.id)}>
-                Desfazer
-              </BotaoPequeno>
+              <div className="flex items-center gap-2">
+                <BotaoPequeno
+                  aoClicar={() => setJogadorRetirandoId(i.jogador.id)}
+                >
+                  Retirar
+                </BotaoPequeno>
+                <BotaoPequeno aoClicar={() => desfazerChegada(i.jogador.id)}>
+                  Desfazer
+                </BotaoPequeno>
+              </div>
             }
           />
         ))}
@@ -446,34 +541,48 @@ export default function Presenca() {
               </span>
             }
             direita={
-              <BotaoPequeno aoClicar={() => desfazerChegada(i.jogador.id)}>
-                Desfazer
-              </BotaoPequeno>
+              <div className="flex items-center gap-2">
+                <BotaoPequeno
+                  aoClicar={() => setJogadorRetirandoId(i.jogador.id)}
+                >
+                  Retirar
+                </BotaoPequeno>
+                <BotaoPequeno aoClicar={() => desfazerChegada(i.jogador.id)}>
+                  Desfazer
+                </BotaoPequeno>
+              </div>
             }
           />
         ))}
       </Secao>
 
       <Secao titulo="Não vão" quantidade={naoVao.length}>
-        {naoVao.map((j) => (
-          <Linha
-            key={j.id}
-            jogador={j}
-            direita={
-              <div className="flex gap-2">
-                <BotaoPequeno aoClicar={() => voltarParaConfirmado(j.id)}>
-                  Voltar
-                </BotaoPequeno>
-                <BotaoPequeno
-                  rotulo="Remover da noite"
-                  aoClicar={() => removerDaNoite(j.id)}
-                >
-                  🗑️
-                </BotaoPequeno>
-              </div>
-            }
-          />
-        ))}
+        {naoVao.map((j) => {
+          const p = presencaPorJogador.get(j.id)
+          const detalheMotivo = p?.motivoSaida
+            ? rotuloMotivo[p.motivoSaida]
+            : undefined
+          return (
+            <Linha
+              key={j.id}
+              jogador={j}
+              detalhe={detalheMotivo}
+              direita={
+                <div className="flex gap-2">
+                  <BotaoPequeno aoClicar={() => voltarParaConfirmado(j.id)}>
+                    Voltar
+                  </BotaoPequeno>
+                  <BotaoPequeno
+                    rotulo="Remover da noite"
+                    aoClicar={() => removerDaNoite(j.id)}
+                  >
+                    🗑️
+                  </BotaoPequeno>
+                </div>
+              }
+            />
+          )
+        })}
       </Secao>
 
       {/* ===== Ferramentas ===== */}

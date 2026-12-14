@@ -8,6 +8,7 @@ import {
   segundosNoRelogio,
   tempoAcabou,
 } from '../regras/partida'
+import { contarTimesCompletos } from '../regras/rodizio'
 import type { Jogador, Partida as PartidaTipo } from '../tipos'
 
 const OPCOES_DURACAO: { rotulo: string; seg: number | null }[] = [
@@ -91,7 +92,11 @@ export default function Partida() {
     daNoite.find((p) => p.status !== 'encerrada') ?? null
   const encerradas = daNoite.filter((p) => p.status === 'encerrada')
 
-  // Quando o tempo acaba, pausa sozinho e vibra o celular.
+  const totalCompletos = useMemo(
+    () => contarTimesCompletos(times, presencas),
+    [times, presencas],
+  )
+
   const idAtual = atual?.id ?? null
   const deveParar = atual
     ? atual.iniciadoEmMs !== null && tempoAcabou(atual, agoraMs)
@@ -118,7 +123,6 @@ export default function Partida() {
       .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
   }, [atual, presencas, porId])
 
-  // ================= SEM PARTIDA EM ANDAMENTO =================
   if (!atual) {
     const timeEsq = campo ? times.find((t) => t.id === campo[0]) : undefined
     const timeDir = campo ? times.find((t) => t.id === campo[1]) : undefined
@@ -144,17 +148,11 @@ export default function Partida() {
             <h2 className="text-xl font-extrabold">Próximo jogo</h2>
 
             <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-center">
-              <p
-                className="text-2xl font-black"
-                style={{ color: timeEsq.cor }}
-              >
+              <p className="text-2xl font-black" style={{ color: timeEsq.cor }}>
                 {timeEsq.nome}
               </p>
               <p className="text-xl font-black text-slate-600">x</p>
-              <p
-                className="text-2xl font-black"
-                style={{ color: timeDir.cor }}
-              >
+              <p className="text-2xl font-black" style={{ color: timeDir.cor }}>
                 {timeDir.nome}
               </p>
             </div>
@@ -211,7 +209,6 @@ export default function Partida() {
     )
   }
 
-  // ================= PARTIDA AO VIVO =================
   const rodando = atual.iniciadoEmMs !== null
   const esgotado = tempoAcabou(atual, agoraMs)
   const seg = segundosNoRelogio(atual, agoraMs)
@@ -256,9 +253,11 @@ export default function Partida() {
     }
   }
 
-  function confirmarEmpate(quemSai: 'A' | 'B') {
+  function confirmarEmpate(
+    opcoes: { quemSai?: 'A' | 'B'; vencedorPenaltisId?: 'A' | 'B' },
+  ) {
     if (!atual) return
-    encerrarPartida(atual.id, quemSai)
+    encerrarPartida(atual.id, opcoes)
     setEscolhendoSaida(false)
     setEscolhendoGol(null)
   }
@@ -272,9 +271,10 @@ export default function Partida() {
     }
   }
 
+  const empateCom4OuMais = totalCompletos >= 4
+
   return (
     <div className="flex flex-col gap-4">
-      {/* ===== Placar ===== */}
       <section className="rounded-3xl bg-slate-900 p-4">
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
           <div className="text-center">
@@ -299,7 +299,6 @@ export default function Partida() {
         </div>
       </section>
 
-      {/* ===== Cronômetro ===== */}
       <section className="rounded-3xl bg-slate-900 p-4">
         <p className="text-center text-xs font-semibold uppercase tracking-wide text-slate-400">
           {atual.duracaoSeg === null ? 'Tempo livre' : 'Tempo restante'}
@@ -378,7 +377,6 @@ export default function Partida() {
         </div>
       </section>
 
-      {/* ===== Gols ===== */}
       <section className="flex flex-col gap-2">
         <div className="grid grid-cols-2 gap-2">
           <button
@@ -456,7 +454,6 @@ export default function Partida() {
         )}
       </section>
 
-      {/* ===== Goleiros (opcional) ===== */}
       <section className="flex flex-col gap-3 rounded-3xl bg-slate-900 p-4">
         <h2 className="text-sm font-bold uppercase tracking-wide text-slate-400">
           🧤 Goleiros (opcional, dos times de fora)
@@ -487,22 +484,47 @@ export default function Partida() {
         ))}
       </section>
 
-      {/* ===== Encerrar ===== */}
       {escolhendoSaida ? (
         <section className="flex flex-col gap-2 rounded-3xl bg-amber-400 p-4 text-slate-950">
-          <p className="text-lg font-extrabold">Empate! Quem sai?</p>
-          <button
-            onClick={() => confirmarEmpate('A')}
-            className="min-h-14 rounded-2xl bg-slate-950 px-4 text-lg font-bold text-amber-300"
-          >
-            {atual.timeANome} sai
-          </button>
-          <button
-            onClick={() => confirmarEmpate('B')}
-            className="min-h-14 rounded-2xl bg-slate-950 px-4 text-lg font-bold text-amber-300"
-          >
-            {atual.timeBNome} sai
-          </button>
+          {empateCom4OuMais ? (
+            <>
+              <p className="text-lg font-extrabold">
+                Empate com {totalCompletos} times completos — os dois saem!
+              </p>
+              <p className="text-sm font-medium">
+                {atual.timeANome} e {atual.timeBNome} vão para o fim da fila e
+                os próximos 2 times entram.
+              </p>
+              <button
+                onClick={() => confirmarEmpate({})}
+                className="min-h-14 rounded-2xl bg-slate-950 px-4 text-lg font-bold text-amber-300"
+              >
+                Confirmar saída dos 2 times
+              </button>
+            </>
+          ) : (
+            <>
+              <p className="text-lg font-extrabold">
+                Empate ({totalCompletos} times) — quem vence nos pênaltis?
+              </p>
+              <button
+                onClick={() =>
+                  confirmarEmpate({ vencedorPenaltisId: 'A' })
+                }
+                className="min-h-14 rounded-2xl bg-slate-950 px-4 text-lg font-bold text-amber-300"
+              >
+                🎯 {atual.timeANome} vence nos pênaltis
+              </button>
+              <button
+                onClick={() =>
+                  confirmarEmpate({ vencedorPenaltisId: 'B' })
+                }
+                className="min-h-14 rounded-2xl bg-slate-950 px-4 text-lg font-bold text-amber-300"
+              >
+                🎯 {atual.timeBNome} vence nos pênaltis
+              </button>
+            </>
+          )}
           <button
             onClick={() => setEscolhendoSaida(false)}
             className="min-h-12 rounded-2xl bg-slate-950/20 font-bold"
@@ -513,6 +535,7 @@ export default function Partida() {
       ) : (
         <Botao onClick={aoEncerrar}>🏁 Encerrar partida</Botao>
       )}
+
       <Botao variante="perigo" onClick={aoCancelar}>
         Cancelar partida
       </Botao>

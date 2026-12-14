@@ -1,9 +1,10 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import { HORA_CORTE_PADRAO } from '../tipos'
+import { HORA_CORTE_PADRAO, JOGADORES_POR_TIME } from '../tipos'
 import type {
   Gol,
   Jogador,
+  MotivoSaida,
   Noite,
   Partida,
   Presenca,
@@ -14,13 +15,13 @@ import { tempoDecorridoMs } from '../regras/partida'
 import {
   aplicarMovimentos,
   aposPartida,
+  contarTimesCompletos,
   montarEntradaPlano,
   planejarCompletar,
 } from '../regras/rodizio'
 import { TIMES_PADRAO } from '../regras/times'
 import { dataBrasilia, isoDeBrasilia } from '../util/tempo'
 
-// crypto.randomUUID não existe em http fora do localhost, então uso este gerador.
 const novoId = () =>
   Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
 
@@ -42,10 +43,11 @@ function presencaNova(noiteId: string, jogadorId: string): Presenca {
     chegouEm: null,
     ordemChegada: null,
     timeId: null,
+    motivoSaida: null,
+    substituidoPorId: null,
   }
 }
 
-// Se houver horário de teste, o "chegou em" usa esse horário (Brasília).
 function momentoDaChegada(noite: Noite, horaSimulada: string | null): string {
   if (horaSimulada) return isoDeBrasilia(noite.data, horaSimulada)
   return new Date().toISOString()
@@ -101,8 +103,8 @@ interface Estado {
   noite: Noite
   presencas: Presenca[]
   times: Time[]
-  campo: [string, string] | null // times do jogo atual / próximo jogo
-  fila: string[] // times esperando, na ordem
+  campo: [string, string] | null
+  fila: string[]
   partidas: Partida[]
   gols: Gol[]
   horaSimulada: string | null
@@ -112,18 +114,17 @@ interface Estado {
   marcarChegou: (jogadorId: string) => void
   desfazerChegada: (jogadorId: string) => void
   marcarNaoVai: (jogadorId: string) => void
+  retirarComMotivo: (jogadorId: string, motivo: MotivoSaida) => string | null
   voltarParaConfirmado: (jogadorId: string) => void
   removerDaNoite: (jogadorId: string) => void
   novaNoite: () => void
   definirHoraSimulada: (hora: string | null) => void
 
-  // Times
   aplicarSorteio: (grupos: string[][]) => void
   desfazerTimes: () => void
   moverParaTime: (jogadorId: string, timeId: string | null) => void
   trocarJogadores: (idA: string, idB: string) => void
 
-  // Rodízio e partida
   iniciarRodizio: () => void
   iniciarProximoJogo: (duracaoSeg: number | null) => void
   iniciarCronometro: (partidaId: string) => void
@@ -138,13 +139,16 @@ interface Estado {
   ) => void
   registrarGol: (partidaId: string, jogadorId: string, timeId: string) => void
   desfazerUltimoGol: (partidaId: string) => void
-  encerrarPartida: (partidaId: string, quemSai?: 'A' | 'B') => void
+  encerrarPartida: (
+    partidaId: string,
+    opcoes?: { quemSai?: 'A' | 'B'; vencedorPenaltisId?: 'A' | 'B' },
+  ) => void
   cancelarPartida: (partidaId: string) => void
 }
 
 export const useSociety = create<Estado>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       jogadores: [],
       noite: criarNoite(),
       presencas: [],
@@ -206,6 +210,7 @@ export const useSociety = create<Estado>()(
                     status: 'chegou',
                     chegouEm,
                     ordemChegada: maiorOrdem + 1,
+                    motivoSaida: null,
                   }
                 : p,
             ),
@@ -242,10 +247,133 @@ export const useSociety = create<Estado>()(
           ),
         })),
 
+      // Retira o jogador com motivo (contusão / desistência / outro),
+      // sobe o próximo disponível e, se o time ficar com vaga, puxa do próximo time na ordem.
+      retirarComMotivo: (jogadorId, motivo) => {
+        let substitutoNome: string | null = null
+
+        set((s) => {
+          const alvo = s.presencas.find((p) => p.jogadorId === jogadorId)
+          if (!alvo) return s
+
+          const timeDoAlvo = alvo.timeId
+          const maiorOrdem = s.presencas.reduce(
+            (maior, p) => Math.max(maior, p.ordemChegada ?? 0),
+            0,
+          )
+          const chegouEm = momentoDaChegada(s.noite, s.horaSimulada)
+
+          // Procura primeiro alguém de fora que já tenha chegado sem time,
+          // ou alguém confirmado caso ainda não tenha chegado.
+          const candidatoFora =
+            s.presencas.find(
+              (p) =>
+                p.jogadorId !== jogadorId &&
+                p.status === 'chegou' &&
+                p.timeId === null,
+            ) ??
+            s.presencas.find(
+              (p) => p.jogadorId !== jogadorId && p.status === 'confirmado',
+            )
+
+          let substitutoId: string | null = null
+          if (candidatoFora) {
+            substitutoId = candidatoFora.jogadorId
+            substitutoNome =
+              s.jogadores.find((j) => j.id === substitutoId)?.nome ?? null
+          }
+
+          let presencasAtualizadas = s.presencas.map((p) => {
+            if (p.jogadorId === jogadorId) {
+              return {
+                ...p,
+                status: 'nao_vai' as const,
+                timeId: null,
+                ordemChegada: null,
+                motivoSaida: motivo,
+                substituidoPorId: substitutoId,
+              }
+            }
+            if (substitutoId && p.jogadorId === substitutoId) {
+              return {
+                ...p,
+                status: 'chegou' as const,
+                chegouEm: p.chegouEm ?? chegouEm,
+                ordemChegada: p.ordemChegada ?? maiorOrdem + 1,
+                timeId: timeDoAlvo,
+                motivoSaida: null,
+              }
+            }
+            return p
+          })
+
+          // Se o time do jogador que saiu ficou com menos de 5 e não havia reserva fora,
+          // puxa o primeiro jogador do próximo time na fila.
+          if (timeDoAlvo && !substitutoId) {
+            const qtdNoTime = presencasAtualizadas.filter(
+              (p) => p.status === 'chegou' && p.timeId === timeDoAlvo,
+            ).length
+            if (qtdNoTime < JOGADORES_POR_TIME) {
+              const ordemTimes = [
+                ...(s.campo ?? []),
+                ...s.fila,
+              ].filter((id) => id !== timeDoAlvo)
+
+              for (const proxTimeId of ordemTimes) {
+                const doador = presencasAtualizadas.find(
+                  (p) => p.status === 'chegou' && p.timeId === proxTimeId,
+                )
+                if (doador) {
+                  substitutoId = doador.jogadorId
+                  substitutoNome =
+                    s.jogadores.find((j) => j.id === substitutoId)?.nome ??
+                    null
+                  presencasAtualizadas = presencasAtualizadas.map((p) =>
+                    p.jogadorId === doador.jogadorId
+                      ? { ...p, timeId: timeDoAlvo }
+                      : p,
+                  )
+                  break
+                }
+              }
+            }
+          }
+
+          // Se houver partida em andamento com esse time, atualiza o elenco da partida.
+          const partidasAtualizadas = s.partidas.map((part) => {
+            if (part.noiteId !== s.noite.id || part.status === 'encerrada') {
+              return part
+            }
+            const atualizaLista = (ids: string[]) => {
+              if (!ids.includes(jogadorId)) return ids
+              const semSair = ids.filter((id) => id !== jogadorId)
+              if (substitutoId && !semSair.includes(substitutoId)) {
+                return [...semSair, substitutoId]
+              }
+              return semSair
+            }
+            return {
+              ...part,
+              jogadoresAIds: atualizaLista(part.jogadoresAIds),
+              jogadoresBIds: atualizaLista(part.jogadoresBIds),
+            }
+          })
+
+          return {
+            presencas: presencasAtualizadas,
+            partidas: partidasAtualizadas,
+          }
+        })
+
+        return substitutoNome ?? get().jogadores.find((j) => j.id === jogadorId)?.nome ?? null
+      },
+
       voltarParaConfirmado: (jogadorId) =>
         set((s) => ({
           presencas: s.presencas.map((p) =>
-            p.jogadorId === jogadorId ? { ...p, status: 'confirmado' } : p,
+            p.jogadorId === jogadorId
+              ? { ...p, status: 'confirmado', motivoSaida: null }
+              : p,
           ),
         })),
 
@@ -254,7 +382,6 @@ export const useSociety = create<Estado>()(
           presencas: s.presencas.filter((p) => p.jogadorId !== jogadorId),
         })),
 
-      // Partidas e gols ficam guardados (histórico e ranking geral).
       novaNoite: () =>
         set((s) => ({
           noite: criarNoite(),
@@ -280,7 +407,6 @@ export const useSociety = create<Estado>()(
 
       definirHoraSimulada: (hora) => set({ horaSimulada: hora }),
 
-      // ===== Times =====
       aplicarSorteio: (grupos) =>
         set((s) => {
           const times: Time[] = grupos.map((_, i) => ({
@@ -339,8 +465,6 @@ export const useSociety = create<Estado>()(
           }
         }),
 
-      // ===== Rodízio e partida =====
-      // Para noites que já tinham times antes do rodízio existir.
       iniciarRodizio: () =>
         set((s) => {
           if (s.times.length < 2) return s
@@ -350,7 +474,6 @@ export const useSociety = create<Estado>()(
           }
         }),
 
-      // Completa o time incompleto e começa o jogo entre os times do campo.
       iniciarProximoJogo: (duracaoSeg) =>
         set((s) => {
           if (!s.campo) return s
@@ -498,10 +621,7 @@ export const useSociety = create<Estado>()(
           }
         }),
 
-      // Encerra o jogo e já define o próximo (rodízio):
-      // quem ganha fica, quem perde vai para o fim da fila.
-      // Em caso de empate, "quemSai" diz qual time deixa o campo.
-      encerrarPartida: (partidaId, quemSai) =>
+      encerrarPartida: (partidaId, opcoes) =>
         set((s) => {
           const p = s.partidas.find((x) => x.id === partidaId)
           if (!p || p.status === 'encerrada') return s
@@ -518,14 +638,20 @@ export const useSociety = create<Estado>()(
             s.times.some((t) => t.id === p.timeBId)
           if (!timesExistem || !s.campo) return { partidas }
 
-          let vencedorId = p.timeAId
-          let perdedorId = p.timeBId
-          if (p.golsB > p.golsA || (p.golsA === p.golsB && quemSai === 'A')) {
-            vencedorId = p.timeBId
-            perdedorId = p.timeAId
-          }
+          const completos = contarTimesCompletos(s.times, s.presencas)
+          const proximo = aposPartida({
+            times: s.times,
+            campo: s.campo,
+            fila: s.fila,
+            golsA: p.golsA,
+            golsB: p.golsB,
+            timeAId: p.timeAId,
+            timeBId: p.timeBId,
+            totalTimesCompletos: completos,
+            vencedorPenaltisId: opcoes?.vencedorPenaltisId,
+            quemSai: opcoes?.quemSai,
+          })
 
-          const proximo = aposPartida(s.fila, vencedorId, perdedorId)
           return { partidas, campo: proximo.campo, fila: proximo.fila }
         }),
 
@@ -538,7 +664,6 @@ export const useSociety = create<Estado>()(
     {
       name: 'society-da-segunda-v1',
       version: 2,
-      // Versão 2: nomes em MAIÚSCULAS, times "Time 1..5", partidas e gols.
       migrate: (persistido, versao) => {
         const estado = persistido as Estado
         if (versao < 2) {

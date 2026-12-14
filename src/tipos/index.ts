@@ -8,6 +8,8 @@ export type StatusPresenca =
   | 'espera' // passou do teto de 25
   | 'nao_vai'
 
+export type MotivoSaida = 'contusao' | 'desistencia' | 'outro'
+
 export type StatusNoite = 'aberta' | 'em_andamento' | 'encerrada'
 
 export type StatusPartida = 'agendada' | 'em_andamento' | 'encerrada'
@@ -33,6 +35,8 @@ export interface Presenca {
   chegouEm: string | null // ISO date-time
   ordemChegada: number | null
   timeId: string | null // null = ainda sem time
+  motivoSaida?: MotivoSaida | null
+  substituidoPorId?: string | null
 }
 
 export interface Time {
