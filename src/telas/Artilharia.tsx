@@ -1,21 +1,137 @@
 import { useMemo, useState } from 'react'
+import Botao from '../componentes/Botao'
 import { useSociety } from '../estado/useSociety'
 import { calcularRanking } from '../regras/ranking'
-import type { Partida } from '../tipos'
+import type { Gol, Jogador, Partida, Presenca } from '../tipos'
 import { dataBonita, diaDaSemana } from '../util/tempo'
 
 const medalha = (posicao: number) =>
-  posicao === 1 ? '🥇' : posicao === 2 ? '🥈' : posicao === 3 ? '🥉' : `${posicao}º`
+  posicao === 1
+    ? '🥇'
+    : posicao === 2
+      ? '🥈'
+      : posicao === 3
+        ? '🥉'
+        : `${posicao}º`
 
 const formatarMedia = (n: number) => n.toFixed(2).replace('.', ',')
+
+const rotuloMotivoResumo = {
+  contusao: 'contusão',
+  desistencia: 'desistência',
+  outro: 'outra ocorrência',
+} as const
+
+async function copiarTexto(texto: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(texto)
+    return true
+  } catch {
+    const campo = document.createElement('textarea')
+    campo.value = texto
+    campo.style.position = 'fixed'
+    campo.style.opacity = '0'
+    document.body.appendChild(campo)
+    campo.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(campo)
+    return ok
+  }
+}
+
+function montarResumoWhatsApp(params: {
+  noiteId: string
+  data: string
+  jogadores: Jogador[]
+  partidas: Partida[]
+  gols: Gol[]
+  presencas?: Presenca[]
+}): string {
+  const { noiteId, data, jogadores, partidas, gols, presencas = [] } = params
+  const [, mes, dia] = data.split('-')
+
+  const porId = new Map<string, Jogador>(
+    jogadores.map((j) => [j.id, j] as const),
+  )
+  const nomeJogador = (id: string) => porId.get(id)?.nome ?? 'JOGADOR'
+
+  const jogosDaNoite = partidas
+    .filter((p) => p.noiteId === noiteId && p.status !== 'agendada')
+    .sort((a, b) => a.criadaEm.localeCompare(b.criadaEm))
+
+  const linhas: string[] = [
+    `⚽ *Resumo do Society* — ${dia}/${mes} (19:00 às 21:00)`,
+    `Jogos disputados: ${jogosDaNoite.length}`,
+  ]
+
+  if (jogosDaNoite.length === 0) {
+    linhas.push('', '_Nenhuma partida encerrada ainda._')
+    return linhas.join('\n')
+  }
+
+  for (const p of jogosDaNoite) {
+    const elencoA = p.jogadoresAIds.map(nomeJogador).join(', ') || '—'
+    const elencoB = p.jogadoresBIds.map(nomeJogador).join(', ') || '—'
+
+    const golsPartida = gols.filter((g) => g.partidaId === p.id && !g.desfeito)
+    const marcadores =
+      golsPartida.length > 0
+        ? golsPartida
+            .map((g) => `${nomeJogador(g.jogadorId)} (${g.minuto}')`)
+            .join(', ')
+        : 'sem gols'
+
+    linhas.push(
+      '',
+      `*${p.fase}: ${p.timeANome} ${p.golsA} x ${p.golsB} ${p.timeBNome}*`,
+      `• ${p.timeANome}: ${elencoA}`,
+      `• ${p.timeBNome}: ${elencoB}`,
+      `• Gols: ${marcadores}`,
+    )
+  }
+
+  const rankingNoite = calcularRanking(
+    jogadores,
+    partidas,
+    gols,
+    noiteId,
+  ).filter((l) => l.gols > 0)
+
+  if (rankingNoite.length > 0) {
+    linhas.push('', '*Artilharia da noite*')
+    rankingNoite.forEach((l, idx) => {
+      linhas.push(
+        `${idx + 1}. ${l.jogador.nome} — ${l.gols} ${l.gols === 1 ? 'gol' : 'gols'}`,
+      )
+    })
+  }
+
+  const baixas = presencas.filter(
+    (pr) => pr.noiteId === noiteId && pr.motivoSaida,
+  )
+  if (baixas.length > 0) {
+    linhas.push('', '*Ocorrências / Saídas*')
+    for (const b of baixas) {
+      const motivo = b.motivoSaida ? rotuloMotivoResumo[b.motivoSaida] : 'saída'
+      const extra = b.substituidoPorId
+        ? ` (entrou ${nomeJogador(b.substituidoPorId)})`
+        : ''
+      linhas.push(`- ${nomeJogador(b.jogadorId)}: ${motivo}${extra}`)
+    }
+  }
+
+  return linhas.join('\n')
+}
 
 export default function Artilharia() {
   const jogadores = useSociety((s) => s.jogadores)
   const partidas = useSociety((s) => s.partidas)
   const gols = useSociety((s) => s.gols)
   const noite = useSociety((s) => s.noite)
+  const presencas = useSociety((s) => s.presencas)
 
   const [escopo, setEscopo] = useState<'hoje' | 'geral'>('hoje')
+  const [copiadoId, setCopiadoId] = useState<string | null>(null)
 
   const ranking = useMemo(
     () =>
@@ -52,8 +168,34 @@ export default function Artilharia() {
       )
   }, [jogadores, partidas, gols])
 
+  async function copiarResumoNoite(noiteId: string, data: string) {
+    const texto = montarResumoWhatsApp({
+      noiteId,
+      data,
+      jogadores,
+      partidas,
+      gols,
+      presencas: noiteId === noite.id ? presencas : [],
+    })
+    const ok = await copiarTexto(texto)
+    if (ok) {
+      setCopiadoId(noiteId)
+      setTimeout(() => setCopiadoId(null), 2500)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-6">
+      {/* ===== Botão de resumo da pelada de hoje ===== */}
+      <Botao
+        className="w-full"
+        onClick={() => copiarResumoNoite(noite.id, noite.data)}
+      >
+        {copiadoId === noite.id
+          ? '✅ Resumo da noite copiado!'
+          : '📋 Copiar resumo da noite para o WhatsApp'}
+      </Botao>
+
       {/* ===== Ranking ===== */}
       <section className="flex flex-col gap-3">
         <div className="grid grid-cols-2 gap-2">
@@ -132,16 +274,25 @@ export default function Artilharia() {
             key={n.noiteId}
             className="flex flex-col gap-2 rounded-3xl bg-slate-900 p-4"
           >
-            <div>
-              <p className="text-lg font-extrabold capitalize">
-                {diaDaSemana(n.data)} • {dataBonita(n.data)}
-              </p>
-              {n.artilheiro && (
-                <p className="text-sm text-lime-400">
-                  🥇 Artilheiro: {n.artilheiro.jogador.nome} ({n.artilheiro.gols}{' '}
-                  {n.artilheiro.gols === 1 ? 'gol' : 'gols'})
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-lg font-extrabold capitalize">
+                  {diaDaSemana(n.data)} • {dataBonita(n.data)}
                 </p>
-              )}
+                {n.artilheiro && (
+                  <p className="text-sm text-lime-400">
+                    🥇 Artilheiro: {n.artilheiro.jogador.nome} (
+                    {n.artilheiro.gols}{' '}
+                    {n.artilheiro.gols === 1 ? 'gol' : 'gols'})
+                  </p>
+                )}
+              </div>
+              <button
+                onClick={() => copiarResumoNoite(n.noiteId, n.data)}
+                className="min-h-10 rounded-xl bg-slate-800 px-3 text-xs font-bold text-slate-200 active:bg-slate-700"
+              >
+                {copiadoId === n.noiteId ? '✅ Copiado' : '📋 Copiar resumo'}
+              </button>
             </div>
 
             {n.partidas.map((p) => (
